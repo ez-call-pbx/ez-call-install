@@ -1,0 +1,473 @@
+services:
+  ez-call-nginx:
+    container_name: ez-call-nginx
+    hostname: ez-call-nginx
+    restart: always
+    ports:
+      - "88:88"
+    build:
+      context: ../../ez-call-nginx/
+      dockerfile: Dockerfile.dev
+    volumes:
+      - ../../ez-call-nginx/nginx.conf:/etc/nginx/nginx.conf
+      - ../../ez-call-nginx/supervisord.conf:/etc/supervisor/conf.d/supervisord.conf
+      - ../../ez-call-nginx/monitor_script.sh:/usr/local/bin/monitor_script.sh
+      - ../../ez-call-nginx/tmp/nginx_cache:/tmp/nginx_cache
+    depends_on:
+      - ez-call-api
+      - ez-call-server-ws
+      - ez-call-agent-ws
+    # Dev: o nginx faz proxy_pass para o Next dev rodando no host (porta 3000).
+    # Em Linux precisa de extra_hosts; em macOS/Windows `host.docker.internal`
+    # resolve automaticamente, mas declarar não atrapalha.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - ez-net
+
+  # ez-call-frontend (v2, Next 16) NÃO roda em container no DEV: o `next dev`
+  # roda no HOST (porta 3000) via scripts/dev-guard.sh, e o nginx faz proxy para
+  # host.docker.internal:3000. O bloco abaixo fica só como referência do que sobe
+  # em PROD (docker-compose.yaml): lá as NEXT_PUBLIC_* entram como build.args.
+  # ez-call-frontend:
+  #   container_name: ez-call-frontend
+  #   hostname: ez-call-frontend
+  #   restart: unless-stopped
+  #   ports:
+  #     - "3000:3000"
+  #   build:
+  #     context: ../../ez-call-frontend/
+  #     dockerfile: Dockerfile
+  #     args:
+  #       - NEXT_PUBLIC_BASE_PATH=${NEXT_PUBLIC_BASE_PATH}
+  #       - NEXT_PUBLIC_BACKEND_URL=${NEXT_PUBLIC_BACKEND_URL}
+  #       - NEXT_PUBLIC_AGENT_WS_URL=${NEXT_PUBLIC_AGENT_WS_URL}
+  #       - NEXT_PUBLIC_SERVER_WS_URL=${NEXT_PUBLIC_SERVER_WS_URL}
+  #       - NEXT_PUBLIC_PRODUCTION=${NEXT_PUBLIC_PRODUCTION}
+  #   networks:
+  #     - ez-net
+
+  ez-call-api:
+    container_name: ez-call-api
+    hostname: ez-call-api
+    build:
+      context: ../../ez-call-api/
+      dockerfile: Dockerfile.dev
+    restart: always
+    volumes:
+      - ../../ez-call-api:/var/www/html
+      - ../../ez-call-api/php.ini:/usr/local/etc/php/php.ini
+      # Paridade com prod: pool FPM e nginx interno via bind-mount (ajuste por restart).
+      - ../../ez-call-api/docker/php-fpm-www.conf:/usr/local/etc/php-fpm.d/www.conf
+      - ../../ez-call-api/docker/nginx-default.conf:/etc/nginx/sites-enabled/default
+    # Paridade com prod (host <=4GB). Em dev o Mac tem RAM de sobra; o cap so evita
+    # runaway. Remova/eleve se atrapalhar trabalho pesado de dev (ex.: import grande).
+    mem_limit: 1536M
+    mem_reservation: 512M
+    ports:
+      - "8000:80"
+    # Boot-race fix: a api roda daemons PHP (dialer:process-imports / queues:reconcile /
+    # sweep-temp-uploads) que consultam o MySQL no boot — sem esperar o MySQL HEALTHY
+    # eles morrem com [2002] Connection refused (o `&` sai e não reinicia). Cobre
+    # transitivamente cache-generate/report-generate (dependem da api). Paridade dev↔prod.
+    depends_on:
+      ez-call-mysql:
+        condition: service_healthy
+      ez-call-redis:
+        condition: service_started
+    environment:
+      # api variables [ENV_FILE_API]
+      - EXTERNAL_URL_FRONT=${EXTERNAL_URL_FRONT}
+      # asterisk manager variables (external server) - [ENV_FILE_ASTERISK_MANAGER]
+      - ASTERISK_MANAGER_HOST=${ASTERISK_MANAGER_HOST}
+      - ASTERISK_MANAGER_PORT=${ASTERISK_MANAGER_PORT}
+      - ASTERISK_MANAGER_USER=${ASTERISK_MANAGER_USER}
+      - ASTERISK_MANAGER_PASS=${ASTERISK_MANAGER_PASS}
+      # asterisk server db variables (external server) - [ENV_FILE_ASTERISK_DB]
+      - ASTERISK_SERVER_DB_HOST=${ASTERISK_SERVER_DB_HOST}
+      - ASTERISK_SERVER_DB_USER=${ASTERISK_SERVER_DB_USER}
+      - ASTERISK_SERVER_DB_PASS=${ASTERISK_SERVER_DB_PASS}
+      - ASTERISK_SERVER_DB_NAME=${ASTERISK_SERVER_DB_NAME}
+      - ASTERISK_SERVER_DB_PORT=${ASTERISK_SERVER_DB_PORT}
+      # asterisk db variables (container) - [ENV_FILE_CONTAINERS] - unused
+      # - ASTERISK_DB_HOST=${ASTERISK_DB_HOST}
+      # - ASTERISK_DB_USER=${ASTERISK_DB_USER}
+      # - ASTERISK_DB_PASS=${ASTERISK_DB_PASS}
+      # - ASTERISK_DB_NAME=${ASTERISK_DB_NAME}
+      # - ASTERISK_DB_PORT=${ASTERISK_DB_PORT}
+      # reports db variables (container) - [ENV_FILE_CONTAINERS]
+      - REPORTS_DB_HOST=${REPORTS_DB_HOST}
+      - REPORTS_DB_USER=${REPORTS_DB_USER}
+      - REPORTS_DB_PASS=${REPORTS_DB_PASS}
+      - REPORTS_DB_NAME=${REPORTS_DB_NAME}
+      - REPORTS_DB_PORT=${REPORTS_DB_PORT}
+      # e-zcall db variables (container) - [ENV_FILE_CONTAINERS]
+      - EZCALL_DB_HOST=${EZCALL_DB_HOST}
+      - EZCALL_DB_USER=${EZCALL_DB_USER}
+      - EZCALL_DB_PASS=${EZCALL_DB_PASS}
+      - EZCALL_DB_NAME=${EZCALL_DB_NAME}
+      - EZCALL_DB_PORT=${EZCALL_DB_PORT}
+      # dialer db variables (container) - [ENV_FILE_CONTAINERS]
+      - DIALER_DB_HOST=${DIALER_DB_HOST}
+      - DIALER_DB_PORT=${DIALER_DB_PORT}
+      - DIALER_DB_USER=${DIALER_DB_USER}
+      - DIALER_DB_PASS=${DIALER_DB_PASS}
+      - DIALER_DB_NAME=${DIALER_DB_NAME}
+      # redis variables (container) - [ENV_FILE_REDIS]
+      - REDIS_HOST=${REDIS_HOST}
+      - REDIS_USER=${REDIS_USER}
+      - REDIS_PASS=${REDIS_PASS}
+      - REDIS_PORT=${REDIS_PORT}
+      - REDIS_SCHEME=${REDIS_SCHEME}
+      # fonte dos /call/reports/* (processed=default/novo; cdr_logs=rollback legado)
+      # - CALL_RECORDS_SOURCE=processed
+    networks:
+      - ez-net
+
+  ez-call-server-ws:
+    container_name: ez-call-server-ws
+    hostname: ez-call-server-ws
+    build:
+      context: ../../ez-call-api/
+      dockerfile: Dockerfile.server-ws
+    restart: always
+    volumes:
+      - ../../ez-call-api:/usr/src/app
+      - ../../ez-call-api/php.ini:/usr/local/etc/php/php.ini
+    environment:
+      # asterisk manager variables (external server) - [ENV_FILE_ASTERISK_MANAGER]
+      - ASTERISK_MANAGER_HOST=${ASTERISK_MANAGER_HOST}
+      - ASTERISK_MANAGER_PORT=${ASTERISK_MANAGER_PORT}
+      - ASTERISK_MANAGER_USER=${ASTERISK_MANAGER_USER}
+      - ASTERISK_MANAGER_PASS=${ASTERISK_MANAGER_PASS}
+      # asterisk server db variables (external server) - [ENV_FILE_ASTERISK_DB]
+      - ASTERISK_SERVER_DB_HOST=${ASTERISK_SERVER_DB_HOST}
+      - ASTERISK_SERVER_DB_USER=${ASTERISK_SERVER_DB_USER}
+      - ASTERISK_SERVER_DB_PASS=${ASTERISK_SERVER_DB_PASS}
+      - ASTERISK_SERVER_DB_NAME=${ASTERISK_SERVER_DB_NAME}
+      - ASTERISK_SERVER_DB_PORT=${ASTERISK_SERVER_DB_PORT}
+      # asterisk db variables (container) - [ENV_FILE_CONTAINERS] - unused
+      # - ASTERISK_DB_HOST=${ASTERISK_DB_HOST}
+      # - ASTERISK_DB_USER=${ASTERISK_DB_USER}
+      # - ASTERISK_DB_PASS=${ASTERISK_DB_PASS}
+      # - ASTERISK_DB_NAME=${ASTERISK_DB_NAME}
+      # - ASTERISK_DB_PORT=${ASTERISK_DB_PORT}
+      # reports db variables (container) - [ENV_FILE_CONTAINERS]
+      - REPORTS_DB_HOST=${REPORTS_DB_HOST}
+      - REPORTS_DB_USER=${REPORTS_DB_USER}
+      - REPORTS_DB_PASS=${REPORTS_DB_PASS}
+      - REPORTS_DB_NAME=${REPORTS_DB_NAME}
+      - REPORTS_DB_PORT=${REPORTS_DB_PORT}
+      # e-zcall db variables (container) - [ENV_FILE_CONTAINERS]
+      - EZCALL_DB_HOST=${EZCALL_DB_HOST}
+      - EZCALL_DB_USER=${EZCALL_DB_USER}
+      - EZCALL_DB_PASS=${EZCALL_DB_PASS}
+      - EZCALL_DB_NAME=${EZCALL_DB_NAME}
+      - EZCALL_DB_PORT=${EZCALL_DB_PORT}
+      # redis variables (container) - [ENV_FILE_REDIS]
+      - REDIS_HOST=${REDIS_HOST}
+      - REDIS_USER=${REDIS_USER}
+      - REDIS_PASS=${REDIS_PASS}
+      - REDIS_PORT=${REDIS_PORT}
+      - REDIS_SCHEME=${REDIS_SCHEME}
+    ports:
+      - "1234:80"
+      - "4444:443"
+    # Boot-race fix (paridade com prod): espera o MySQL ficar HEALTHY (não só iniciar)
+    # — o server-ws consulta queues_config no boot. Sem isto, `up -d` crasha em
+    # ECONNREFUSED até o MySQL aceitar conexões (auto-cura via restart:always).
+    depends_on:
+      ez-call-api:
+        condition: service_started
+      ez-call-mysql:
+        condition: service_healthy
+      ez-call-redis:
+        condition: service_started
+    networks:
+      - ez-net
+
+  ez-call-agent-ws:
+    container_name: ez-call-agent-ws
+    hostname: ez-call-agent-ws
+    # ez-call-agent-ws é um serviço Node (pasta ../../ez-call-agent-ws/), NÃO PHP.
+    # O bloco anterior apontava para ez-call-api/Dockerfile.agent-ws (inexistente)
+    # e montava volumes de PHP — erro de copy-paste da migração do server-ws p/ PHP.
+    # Alinhado ao docker-compose-dev.yaml da raiz (arquivo VIVO): build pela pasta
+    # Node + bind mount em dev. Mantido consistente p/ um sync template→raiz não
+    # voltar a quebrar o serviço.
+    build: ../../ez-call-agent-ws/
+    restart: always
+    environment:
+      # redis variables (container) - [ENV_FILE_REDIS]
+      - REDIS_HOST=${REDIS_HOST}
+      - REDIS_USER=${REDIS_USER}
+      - REDIS_PASS=${REDIS_PASS}
+      - REDIS_PORT=${REDIS_PORT}
+      - REDIS_SCHEME=${REDIS_SCHEME}
+    # Bind mount em dev — alterações no host refletem sem rebuild.
+    # `/app/node_modules` mantido pelo container (anonymous volume) evita
+    # que node_modules do host (que pode ser inexistente) sobrescreva.
+    volumes:
+      - ../../ez-call-agent-ws:/app
+      - /app/node_modules
+    ports:
+      - "1233:80"
+      - "4443:443"
+    depends_on:
+      - ez-call-api
+      - ez-call-redis
+    networks:
+      - ez-net
+
+  ez-call-agent-events:
+    container_name: ez-call-agent-events
+    hostname: ez-call-agent-events
+    build: ../../ez-call-agent-events/
+    restart: always
+    environment:
+      # redis variables (container) - [ENV_FILE_REDIS]
+      - REDIS_HOST=${REDIS_HOST}
+      - REDIS_USER=${REDIS_USER}
+      - REDIS_PASS=${REDIS_PASS}
+      - REDIS_PORT=${REDIS_PORT}
+      - REDIS_SCHEME=${REDIS_SCHEME}
+    depends_on:
+      - ez-call-api
+      - ez-call-redis
+    networks:
+      - ez-net
+
+  ez-call-ami-events:
+    container_name: ez-call-ami-events
+    hostname: ez-call-ami-events
+    build: ../../ez-call-ami-events/
+    restart: always
+    environment:
+      # asterisk manager variables (external server) - [ENV_FILE_ASTERISK_MANAGER]
+      - ASTERISK_MANAGER_HOST=${ASTERISK_MANAGER_HOST}
+      - ASTERISK_MANAGER_PORT=${ASTERISK_MANAGER_PORT}
+      - ASTERISK_MANAGER_USER=${ASTERISK_MANAGER_USER}
+      - ASTERISK_MANAGER_PASS=${ASTERISK_MANAGER_PASS}
+      # redis variables (container) - [ENV_FILE_REDIS]
+      - REDIS_HOST=${REDIS_HOST}
+      - REDIS_PORT=${REDIS_PORT}
+      - REDIS_PASSWORD=${REDIS_PASS}
+      - REDIS_DB=0
+      # ami-events specific
+      - REDIS_STREAM_CALL_EVENTS=stream:call:events
+      - REDIS_STREAM_MAXLEN=50000
+      - REDIS_CHANNEL_CALL_COMPLETED=ezcall:call:completed
+      - CALL_COMPLETION_DEBOUNCE_MS=10000
+      - TIMEZONE=America/Sao_Paulo
+      - LOG_LEVEL=DEBUG
+    depends_on:
+      - ez-call-redis
+    volumes:
+      - ../../ez-call-ami-events:/app
+      - /app/node_modules
+    networks:
+      - ez-net
+
+  ez-call-dialer:
+    container_name: ez-call-dialer
+    hostname: ez-call-dialer
+    # Dev usa Dockerfile.dev: imagem minimalista sem npm install — código e
+    # node_modules vêm do HOST via bind mount (declarado em `volumes:` abaixo).
+    build:
+      context: ../../ez-call-dialer/
+      dockerfile: Dockerfile.dev
+    restart: always
+    environment:
+      # asterisk manager variables (external server) - [ENV_FILE_ASTERISK_MANAGER]
+      - ASTERISK_MANAGER_HOST=${ASTERISK_MANAGER_HOST}
+      - ASTERISK_MANAGER_PORT=${ASTERISK_MANAGER_PORT}
+      - ASTERISK_MANAGER_USER=${ASTERISK_MANAGER_USER}
+      - ASTERISK_MANAGER_PASS=${ASTERISK_MANAGER_PASS}
+      # redis variables (container) - [ENV_FILE_REDIS]
+      - REDIS_HOST=${REDIS_HOST}
+      - REDIS_PORT=${REDIS_PORT}
+      - REDIS_PASSWORD=${REDIS_PASS}
+      - REDIS_DB=0
+      # mysql variables (container) - [ENV_FILE_CONTAINERS]
+      - EZCALL_DB_HOST=${EZCALL_DB_HOST}
+      - EZCALL_DB_PORT=${EZCALL_DB_PORT}
+      - EZCALL_DB_USER=${EZCALL_DB_USER}
+      - EZCALL_DB_PASS=${EZCALL_DB_PASS}
+      - EZCALL_DB_NAME=${EZCALL_DB_NAME}
+      # dialer db variables (container) - [ENV_FILE_CONTAINERS]
+      - DIALER_DB_HOST=${DIALER_DB_HOST}
+      - DIALER_DB_PORT=${DIALER_DB_PORT}
+      - DIALER_DB_USER=${DIALER_DB_USER}
+      - DIALER_DB_PASS=${DIALER_DB_PASS}
+      - DIALER_DB_NAME=${DIALER_DB_NAME}
+      # dialer specific
+      - REDIS_STREAM_CALL_EVENTS=stream:call:events
+      - REDIS_STREAM_GROUP=dialer-cg
+      - REDIS_STREAM_CONSUMER=dialer-1
+      - REDIS_STREAM_GROUP_START_ID=$$
+      - REDIS_CHANNEL_CALL_COMPLETED=ezcall:call:completed
+      - AMI_ACTION_ID_PREFIX=dialer-
+      # pipeline — DRY_RUN=false: discagem REAL em homologação (serviço homologado).
+      # ⚠️ Ativar campanha status=ACTIVE com leads dispara ligação real em ~5s.
+      - DIALER_DRY_RUN=false
+      - DIALER_TICK_INTERVAL_MS=5000
+      - DIALER_TICK_TIMEOUT_MS=60000
+      - DIALER_DEFAULT_AGGRESSIVENESS=1.0
+      - DIALER_PENDING_TTL_MS=60000
+      - DIALER_QUEUE_STATUS_TIMEOUT_MS=5000
+      - DIALER_SNAPSHOT_KEY=dialer:debug:snapshot
+      - DIALER_SNAPSHOT_TTL_SEC=30
+      - DIALER_SNAPSHOT_CLOSED_LIMIT=10
+      - BULL_PREFIX=bull:dialer
+      - TIMEZONE=America/Sao_Paulo
+      - LOG_LEVEL=DEBUG
+    # Boot-race fix (paridade com prod): espera o MySQL ficar HEALTHY antes de subir.
+    depends_on:
+      ez-call-mysql:
+        condition: service_healthy
+      ez-call-redis:
+        condition: service_started
+      ez-call-ami-events:
+        condition: service_started
+    volumes:
+      - ../../ez-call-dialer:/app
+    networks:
+      - ez-net
+
+  ez-call-report-generate:
+    container_name: ez-call-report-generate
+    hostname: ez-call-report-generate
+    build: ../../ez-call-report-generate/
+    environment:
+      # e-zcall db variables (container) - local write - [ENV_FILE_CONTAINERS]
+      - EZCALL_DB_HOST=${EZCALL_DB_HOST}
+      - EZCALL_DB_USER=${EZCALL_DB_USER}
+      - EZCALL_DB_PASS=${EZCALL_DB_PASS}
+      - EZCALL_DB_NAME=${EZCALL_DB_NAME}
+      - EZCALL_DB_PORT=${EZCALL_DB_PORT}
+      # asterisk server db variables (external server) - host read - [ENV_FILE_ASTERISK_DB]
+      - ASTERISK_SERVER_DB_HOST=${ASTERISK_SERVER_DB_HOST}
+      - ASTERISK_SERVER_DB_USER=${ASTERISK_SERVER_DB_USER}
+      - ASTERISK_SERVER_DB_PASS=${ASTERISK_SERVER_DB_PASS}
+      - ASTERISK_SERVER_DB_NAME=${ASTERISK_SERVER_DB_NAME}
+      - ASTERISK_SERVER_DB_PORT=${ASTERISK_SERVER_DB_PORT}
+      # tick near-real-time (estágio 1, call_processed do dia) - [ENV_FILE_TICK]
+      - TICK_ENABLED=${TICK_ENABLED}
+      - TICK_CRON=${TICK_CRON}
+      - TICK_MAX_LINKEDIDS_PER_BATCH=${TICK_MAX_LINKEDIDS_PER_BATCH}
+      # dialer db: só o schema (query de tag roda na reportConnection, mesmo servidor)
+      - DIALER_DB_NAME=${DIALER_DB_NAME}
+    volumes:
+      - ../../ez-call-report-generate:/app
+    depends_on:
+      - ez-call-api
+    networks:
+      - ez-net
+
+  ez-call-cache-generate:
+    container_name: ez-call-cache-generate
+    hostname: ez-call-cache-generate
+    build: ../../ez-call-cache-generate/
+    environment:
+      # e-zcall db variables (container) - [ENV_FILE_CONTAINERS]
+      - EZCALL_DB_HOST=${EZCALL_DB_HOST}
+      - EZCALL_DB_USER=${EZCALL_DB_USER}
+      - EZCALL_DB_PASS=${EZCALL_DB_PASS}
+      - EZCALL_DB_NAME=${EZCALL_DB_NAME}
+      - EZCALL_DB_PORT=${EZCALL_DB_PORT}
+      # redis variables (container) - [ENV_FILE_REDIS]
+      - REDIS_HOST=${REDIS_HOST}
+      - REDIS_USER=${REDIS_USER}
+      - REDIS_PASS=${REDIS_PASS}
+      - REDIS_PORT=${REDIS_PORT}
+      - REDIS_SCHEME=${REDIS_SCHEME}
+    depends_on:
+      - ez-call-api
+      - ez-call-redis
+    networks:
+      - ez-net
+
+  ez-call-mysql:
+    container_name: ez-call-mysql
+    hostname: ez-call-mysql
+    build: ../../ez-call-mysql/
+    restart: always
+    deploy:
+      mode: global
+    mem_limit: 1024M
+    mem_reservation: 512M
+    cpus: 1
+    environment:
+      MYSQL_ROOT_PASSWORD: t4p7qAoynGBWuB4EGc9Bpphnl
+      MYSQL_DATABASE: ezcall
+    volumes:
+      - ../../volumes/database/mysql/${CLIENT_ID}:/var/lib/mysql
+    ports:
+      - "33306:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "--silent"]
+      interval: 5s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    networks:
+      - ez-net
+
+  ez-call-redis:
+    container_name: "ez-call-redis"
+    hostname: "ez-call-redis"
+    restart: always
+    build:
+      context: ../../ez-call-redis/
+      args:
+        NODE_TYPE: master
+      dockerfile: Dockerfile
+    # image: redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - "../../ez-call-redis/master/redis.conf:/usr/local/etc/redis/master.conf"
+    command: "redis-server /usr/local/etc/redis/master.conf"
+    networks:
+      - ez-net
+
+  ez-call-redis-slave:
+    container_name: "ez-call-redis-slave"
+    restart: always
+    build:
+      context: ../../ez-call-redis/
+      args:
+        NODE_TYPE: slave
+      dockerfile: Dockerfile
+    ports:
+      - "6380:6379"
+    volumes:
+      - "../../ez-call-redis/slave/redis.conf:/usr/local/etc/redis/slave.conf"
+    command: "redis-server /usr/local/etc/redis/slave.conf"
+    depends_on:
+      - ez-call-redis
+    networks:
+      - ez-net
+
+  ez-call-redis-sentinel:
+    container_name: "ez-call-redis-sentinel"
+    restart: always
+    build:
+      context: ../../ez-call-redis/
+      args:
+        NODE_TYPE: sentinel
+      dockerfile: Dockerfile
+    ports:
+      - "26379:26379"
+    volumes:
+      - "../../ez-call-redis/sentinel/sentinel.conf:/usr/local/etc/redis/sentinel.conf"
+    command: "redis-server /usr/local/etc/redis/sentinel.conf --sentinel"
+    depends_on:
+      - ez-call-redis
+      - ez-call-redis-slave
+    networks:
+      - ez-net
+
+networks:
+  ez-net:
+    name: ez-net
